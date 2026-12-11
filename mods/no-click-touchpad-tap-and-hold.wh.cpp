@@ -135,6 +135,12 @@ page](https://github.com/mario0318/no-click-touchpad-tap-and-hold/issues).
 - twoFingerDrag: true
   $name: Two-finger hold-and-drag
   $description: Hold two fingers still, then move them, to drag
+- dragButton: primary
+  $name: Button held during a drag
+  $description: Use the middle button for panning in apps like AutoCAD
+  $options:
+  - primary: Primary mouse button
+  - middle: Middle mouse button
 - holdMs: 350
   $name: Hold time before drag (ms)
   $description: 100 to 5000. Longer avoids starting a drag when you rest two fingers before scrolling
@@ -279,6 +285,7 @@ struct Settings {
     DWORD holdMs = 350;
     double dragSpeed = 1.3;
     DWORD dragLockMs = 0;
+    bool middleDrag = false;
     bool wordSelect = true;
     bool copyTap = true;
     bool edgeGap = false;
@@ -321,6 +328,7 @@ static void LoadSettings() {
     s.holdMs = Clamp(Wh_GetIntSetting(L"holdMs"), 100, 5000);
     s.dragSpeed = Clamp(Wh_GetIntSetting(L"dragSpeed"), 20, 500) / 100.0;
     s.dragLockMs = Clamp(Wh_GetIntSetting(L"dragLockMs"), 0, 2000);
+    s.middleDrag = wcscmp(WindhawkUtils::StringSetting::make(L"dragButton"), L"middle") == 0;
     s.wordSelect = Wh_GetIntSetting(L"dragWholeWords") != 0;
     s.copyTap = Wh_GetIntSetting(L"dragCopyTap") != 0;
     s.edgeGap = Wh_GetIntSetting(L"dragEdgeGap") != 0;
@@ -404,7 +412,7 @@ static void OweUp(DWORD upFlags) {
 // force: the session was just unlocked, so send even if the desktop check fails.
 static void RetryOwedUp(bool force) {
     if ((g_owedUp || g_owedCtrlUp) && (force || OnInputDesktop())) {
-        for (DWORD up : {(DWORD)MOUSEEVENTF_LEFTUP, (DWORD)MOUSEEVENTF_RIGHTUP}) {
+        for (DWORD up : {(DWORD)MOUSEEVENTF_LEFTUP, (DWORD)MOUSEEVENTF_RIGHTUP, (DWORD)MOUSEEVENTF_MIDDLEUP}) {
             if ((g_owedUp & up) && SendMouse(up)) {
                 g_owedUp &= ~up;
                 Wh_Log(L"Delivered a button-up that was owed");
@@ -1053,14 +1061,14 @@ static void TryStartDrag() {
     if (GetTickCount() - g_twoStart < g_s.holdMs)
         return;
 
-    DWORD down = PrimaryDown();
+    DWORD down = g_s.middleDrag ? MOUSEEVENTF_MIDDLEDOWN : PrimaryDown();
     POINT pt;
     GetCursorPos(&pt);
     // Over text, a double-click that stays down: apps then select whole words as
     // the pointer moves, so a word is never cut in the middle. On the text the
     // last drag selected, a plain press, which picks the selection up.
-    bool grab = InKeptSelection(pt);
-    bool words = g_s.wordSelect && !grab && PointerOverText();
+    bool grab = !g_s.middleDrag && InKeptSelection(pt);
+    bool words = !g_s.middleDrag && g_s.wordSelect && !grab && PointerOverText();
     // Right after another click there, Windows would count the double-click as
     // its second and third clicks. The press alone then makes the double-click,
     // and the drag still selects by words.
@@ -1181,7 +1189,7 @@ static void UpdateTwoFinger() {
         }
         Centroid(&cx, &cy);
         if (count != g_lastCount) {  // a finger joined: the centroid jumps, so start over from here
-            if (count == 3 && g_lastCount == 2 && g_s.copyTap)
+            if (count == 3 && g_lastCount == 2 && g_s.copyTap && g_heldUp != MOUSEEVENTF_MIDDLEUP)
                 SetCopyKey(!g_copyKey);  // a third finger switches between moving and copying
             g_refX = cx;
             g_refY = cy;
@@ -1770,6 +1778,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 static void OnSettingsReloaded() {
+    bool wasMiddleDrag = g_s.middleDrag;
     LoadSettings();
     // A first tap from before the change is forgotten, not settled the new way.
     g_armed = false;
@@ -1780,7 +1789,8 @@ static void OnSettingsReloaded() {
         g_ringSteady = false;  // redraw in the new color
         StartRingTimer();
     }
-    if (!g_s.twoFingerDrag && (g_twoMode == 1 || g_twoMode == 2 || g_twoMode == 4)) {
+    if ((!g_s.twoFingerDrag || wasMiddleDrag != g_s.middleDrag) &&
+        (g_twoMode == 1 || g_twoMode == 2 || g_twoMode == 4)) {
         EndDrag();
         SetTwoMode(3);
     }
@@ -1869,7 +1879,7 @@ static DWORD WINAPI WorkerThread(LPVOID) {
             SendDown(PrimaryDown());
     }
     // Last chance for a release that hasn't arrived yet.
-    for (DWORD up : {(DWORD)MOUSEEVENTF_LEFTUP, (DWORD)MOUSEEVENTF_RIGHTUP}) {
+    for (DWORD up : {(DWORD)MOUSEEVENTF_LEFTUP, (DWORD)MOUSEEVENTF_RIGHTUP, (DWORD)MOUSEEVENTF_MIDDLEUP}) {
         if (g_owedUp & up)
             SendMouse(up);
     }
